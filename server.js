@@ -28,17 +28,29 @@ async function init(){
 function token(){return crypto.randomBytes(32).toString("hex")}
 function sign(payload){const body=Buffer.from(JSON.stringify(payload)).toString("base64url");const sig=crypto.createHmac("sha256",SESSION_SECRET).update(body).digest("base64url");return body+"."+sig}
 function auth(req,res,next){
- const t=(req.headers.authorization||"").replace(/^Bearer /,"").split(".");
- if(t.length!==2)return res.status(401).json({error:"Login required"});
+ const header=req.headers.authorization||"";
+ if(!header.startsWith("Bearer "))return res.status(401).json({error:"Login required"});
+ const t=header.slice(7).split(".");
+ if(t.length!==2||!t[0]||!t[1])return res.status(401).json({error:"Invalid session"});
  const expected=crypto.createHmac("sha256",SESSION_SECRET).update(t[0]).digest("base64url");
- if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(t[1])))return res.status(401).json({error:"Invalid session"});
+ const expectedBuffer=Buffer.from(expected), suppliedBuffer=Buffer.from(t[1]);
+ if(expectedBuffer.length!==suppliedBuffer.length||!crypto.timingSafeEqual(expectedBuffer,suppliedBuffer))return res.status(401).json({error:"Invalid session"});
  let p;try{p=JSON.parse(Buffer.from(t[0],"base64url").toString())}catch{return res.status(401).json({error:"Invalid session"})}
- if(!p.exp||p.exp<Date.now())return res.status(401).json({error:"Session expired"});
+ if(!Number.isFinite(p.exp)||p.exp<Date.now())return res.status(401).json({error:"Session expired"});
+ next();
+}
+const loginAttempts=new Map();
+const LOGIN_WINDOW=15*60*1000,LOGIN_MAX=8;
+function loginLimit(req,res,next){
+ const now=Date.now(),key=req.ip;
+ let entry=loginAttempts.get(key);
+ if(!entry||now-entry.start>LOGIN_WINDOW){entry={start:now,count:0};loginAttempts.set(key,entry)}
+ if(entry.count>=LOGIN_MAX){res.set("Retry-After",String(Math.ceil((LOGIN_WINDOW-(now-entry.start))/1000)));return res.status(429).json({error:"बहुत अधिक प्रयास हुए। 15 मिनट बाद फिर कोशिश करें।"})}
  next();
 }
 app.get("/health",async(req,res)=>{try{await pool.query("SELECT 1");res.json({status:"ok",store:"Apna Desi Mart",database:"connected"})}catch(e){res.status(503).json({status:"error"})}});
 app.get("/api/products",async(req,res)=>{try{const r=await pool.query("SELECT id,name,emoji,price FROM products WHERE active=true ORDER BY id");res.json(r.rows)}catch(e){res.status(500).json({error:"Products unavailable"})}});
-app.post("/api/login",(req,res)=>{const {username,password}=req.body||{};const a=Buffer.from(String(password||""));const b=Buffer.from(ADMIN_PASSWORD);if(username!==ADMIN_USER||a.length!==b.length||!crypto.timingSafeEqual(a,b))return res.status(401).json({error:"Wrong username or password"});res.json({token:sign({exp:Date.now()+12*60*60*1000})})});
+app.post("/api/login",loginLimit,(req,res)=>{const {username,password}=req.body||{};const a=Buffer.from(String(password||""));const b=Buffer.from(ADMIN_PASSWORD);const valid=a.length===b.length&&crypto.timingSafeEqual(a,b);if(username!==ADMIN_USER||!valid){const entry=loginAttempts.get(req.ip);if(entry)entry.count++;return res.status(401).json({error:"Wrong username or password"})}loginAttempts.delete(req.ip);res.set("Cache-Control","no-store");res.json({token:sign({exp:Date.now()+12*60*60*1000})})});
 app.get("/api/admin/products",auth,async(req,res)=>{const r=await pool.query("SELECT id,name,emoji,price,active FROM products ORDER BY id DESC");res.json(r.rows)});
 app.post("/api/admin/products",auth,async(req,res)=>{const {name,emoji="🛒",price}=req.body||{};if(!name||!Number.isFinite(Number(price))||Number(price)<0)return res.status(400).json({error:"Valid name and price required"});const r=await pool.query("INSERT INTO products(name,emoji,price) VALUES($1,$2,$3) RETURNING *",[String(name).slice(0,100),String(emoji).slice(0,8),Number(price)]);res.status(201).json(r.rows[0])});
 app.put("/api/admin/products/:id",auth,async(req,res)=>{const {name,emoji,price,active}=req.body||{};const r=await pool.query("UPDATE products SET name=COALESCE($1,name),emoji=COALESCE($2,emoji),price=COALESCE($3,price),active=COALESCE($4,active) WHERE id=$5 RETURNING *",[name??null,emoji??null,price==null?null:Number(price),active??null,req.params.id]);if(!r.rowCount)return res.status(404).json({error:"Product not found"});res.json(r.rows[0])});
