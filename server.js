@@ -16,18 +16,19 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process
 app.use(express.json({ limit: "100kb" }));
 app.use(express.static(__dirname));
 const defaults = [
- ["Aata 5 kg","🌾",260],["Chawal 5 kg","🍚",350],["Toor Dal 1 kg","🫘",150],
- ["Cooking Oil 1 L","🫒",140],["Cheeni 1 kg","🍬",48],["Chai Patti 250 g","🍵",120],
- ["Aloo 1 kg","🥔",30],["Pyaz 1 kg","🧅",35]
+ ["Aata 5 kg","🌾",260,"अनाज"],["Chawal 5 kg","🍚",350,"अनाज"],["Toor Dal 1 kg","🫘",150,"दालें"],
+ ["Cooking Oil 1 L","🫒",140,"तेल"],["Cheeni 1 kg","🍬",48,"रोज़मर्रा"],["Chai Patti 250 g","🍵",120,"रोज़मर्रा"],
+ ["Aloo 1 kg","🥔",30,"सब्ज़ियाँ"],["Pyaz 1 kg","🧅",35,"सब्ज़ियाँ"]
 ];
 async function init(){
  await pool.query(`CREATE TABLE IF NOT EXISTS products(id BIGSERIAL PRIMARY KEY,name TEXT NOT NULL,emoji TEXT NOT NULL DEFAULT '🛒',price NUMERIC(10,2) NOT NULL CHECK(price>=0),active BOOLEAN NOT NULL DEFAULT TRUE,created_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query("ALTER TABLE products ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'अन्य'");
  await pool.query("ALTER TABLE products ADD COLUMN IF NOT EXISTS image TEXT NOT NULL DEFAULT ''");
  await pool.query("ALTER TABLE products ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''");
+ await pool.query("UPDATE products SET category=CASE name WHEN $$Aata 5 kg$$ THEN $$अनाज$$ WHEN $$Chawal 5 kg$$ THEN $$अनाज$$ WHEN $$Toor Dal 1 kg$$ THEN $$दालें$$ WHEN $$Cooking Oil 1 L$$ THEN $$तेल$$ WHEN $$Cheeni 1 kg$$ THEN $$रोज़मर्रा$$ WHEN $$Chai Patti 250 g$$ THEN $$रोज़मर्रा$$ WHEN $$Aloo 1 kg$$ THEN $$सब्ज़ियाँ$$ WHEN $$Pyaz 1 kg$$ THEN $$सब्ज़ियाँ$$ ELSE category END WHERE category=$$अन्य$$");
  await pool.query(`CREATE TABLE IF NOT EXISTS orders(id BIGSERIAL PRIMARY KEY,customer_name TEXT NOT NULL,phone TEXT NOT NULL,address TEXT NOT NULL,payment_method TEXT NOT NULL DEFAULT 'COD',total NUMERIC(10,2) NOT NULL,status TEXT NOT NULL DEFAULT 'New',items JSONB NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
  const c=await pool.query("SELECT COUNT(*)::int AS n FROM products");
- if(!c.rows[0].n) for(const p of defaults) await pool.query("INSERT INTO products(name,emoji,price) VALUES($1,$2,$3)",p);
+ if(!c.rows[0].n) for(const p of defaults) await pool.query("INSERT INTO products(name,emoji,price,category) VALUES($1,$2,$3,$4)",p);
 }
 function token(){return crypto.randomBytes(32).toString("hex")}
 function sign(payload){const body=Buffer.from(JSON.stringify(payload)).toString("base64url");const sig=crypto.createHmac("sha256",SESSION_SECRET).update(body).digest("base64url");return body+"."+sig}
