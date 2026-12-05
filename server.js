@@ -1,8 +1,50 @@
 const express = require("express");
 const path = require("path");
+const crypto = require("crypto");
+const { Pool } = require("pg");
 const app = express();
 const PORT = process.env.PORT || 3000;
-app.use(express.json());
+const ADMIN_USER = process.env.ADMIN_USER || "admin";
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+const SESSION_SECRET = process.env.SESSION_SECRET;
+if (!process.env.DATABASE_URL || !ADMIN_PASSWORD || !SESSION_SECRET) {
+  console.error("Missing DATABASE_URL, ADMIN_PASSWORD, or SESSION_SECRET");
+  process.exit(1);
+}
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_URL.includes("render.com") ? { rejectUnauthorized: false } : undefined });
+app.use(express.json({ limit: "100kb" }));
 app.use(express.static(__dirname));
-app.get("/health", (req,res) => res.json({status:"ok", store:"Apna Desi Mart"}));
-app.listen(PORT, () => console.log("Apna Desi Mart running on port " + PORT));
+const defaults = [
+ ["Aata 5 kg","🌾",260],["Chawal 5 kg","🍚",350],["Toor Dal 1 kg","🫘",150],
+ ["Cooking Oil 1 L","🫒",140],["Cheeni 1 kg","🍬",48],["Chai Patti 250 g","🍵",120],
+ ["Aloo 1 kg","🥔",30],["Pyaz 1 kg","🧅",35]
+];
+async function init(){
+ await pool.query(`CREATE TABLE IF NOT EXISTS products(id BIGSERIAL PRIMARY KEY,name TEXT NOT NULL,emoji TEXT NOT NULL DEFAULT '🛒',price NUMERIC(10,2) NOT NULL CHECK(price>=0),active BOOLEAN NOT NULL DEFAULT TRUE,created_at TIMESTAMPTZ DEFAULT NOW())`);
+ await pool.query(`CREATE TABLE IF NOT EXISTS orders(id BIGSERIAL PRIMARY KEY,customer_name TEXT NOT NULL,phone TEXT NOT NULL,address TEXT NOT NULL,payment_method TEXT NOT NULL DEFAULT 'COD',total NUMERIC(10,2) NOT NULL,status TEXT NOT NULL DEFAULT 'New',items JSONB NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
+ const c=await pool.query("SELECT COUNT(*)::int AS n FROM products");
+ if(!c.rows[0].n) for(const p of defaults) await pool.query("INSERT INTO products(name,emoji,price) VALUES($1,$2,$3)",p);
+}
+function token(){return crypto.randomBytes(32).toString("hex")}
+function sign(payload){const body=Buffer.from(JSON.stringify(payload)).toString("base64url");const sig=crypto.createHmac("sha256",SESSION_SECRET).update(body).digest("base64url");return body+"."+sig}
+function auth(req,res,next){
+ const t=(req.headers.authorization||"").replace(/^Bearer /,"").split(".");
+ if(t.length!==2)return res.status(401).json({error:"Login required"});
+ const expected=crypto.createHmac("sha256",SESSION_SECRET).update(t[0]).digest("base64url");
+ if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(t[1])))return res.status(401).json({error:"Invalid session"});
+ let p;try{p=JSON.parse(Buffer.from(t[0],"base64url").toString())}catch{return res.status(401).json({error:"Invalid session"})}
+ if(!p.exp||p.exp<Date.now())return res.status(401).json({error:"Session expired"});
+ next();
+}
+app.get("/health",async(req,res)=>{try{await pool.query("SELECT 1");res.json({status:"ok",store:"Apna Desi Mart",database:"connected"})}catch(e){res.status(503).json({status:"error"})}});
+app.get("/api/products",async(req,res)=>{try{const r=await pool.query("SELECT id,name,emoji,price FROM products WHERE active=true ORDER BY id");res.json(r.rows)}catch(e){res.status(500).json({error:"Products unavailable"})}});
+app.post("/api/login",(req,res)=>{const {username,password}=req.body||{};const a=Buffer.from(String(password||""));const b=Buffer.from(ADMIN_PASSWORD);if(username!==ADMIN_USER||a.length!==b.length||!crypto.timingSafeEqual(a,b))return res.status(401).json({error:"Wrong username or password"});res.json({token:sign({exp:Date.now()+12*60*60*1000})})});
+app.get("/api/admin/products",auth,async(req,res)=>{const r=await pool.query("SELECT id,name,emoji,price,active FROM products ORDER BY id DESC");res.json(r.rows)});
+app.post("/api/admin/products",auth,async(req,res)=>{const {name,emoji="🛒",price}=req.body||{};if(!name||!Number.isFinite(Number(price))||Number(price)<0)return res.status(400).json({error:"Valid name and price required"});const r=await pool.query("INSERT INTO products(name,emoji,price) VALUES($1,$2,$3) RETURNING *",[String(name).slice(0,100),String(emoji).slice(0,8),Number(price)]);res.status(201).json(r.rows[0])});
+app.put("/api/admin/products/:id",auth,async(req,res)=>{const {name,emoji,price,active}=req.body||{};const r=await pool.query("UPDATE products SET name=COALESCE($1,name),emoji=COALESCE($2,emoji),price=COALESCE($3,price),active=COALESCE($4,active) WHERE id=$5 RETURNING *",[name??null,emoji??null,price==null?null:Number(price),active??null,req.params.id]);if(!r.rowCount)return res.status(404).json({error:"Product not found"});res.json(r.rows[0])});
+app.delete("/api/admin/products/:id",auth,async(req,res)=>{await pool.query("UPDATE products SET active=false WHERE id=$1",[req.params.id]);res.json({ok:true})});
+app.post("/api/orders",async(req,res)=>{try{const {name,phone,address,paymentMethod="COD",items}=req.body||{};if(!name||!/^\d{10}$/.test(String(phone||"").replace(/\D/g,""))||!address||!Array.isArray(items)||!items.length)return res.status(400).json({error:"Name, 10-digit mobile, address and cart required"});if(paymentMethod!=="COD")return res.status(400).json({error:"Online payment is not enabled yet. Choose Cash on Delivery."});const ids=items.map(x=>Number(x.id));const products=await pool.query("SELECT id,name,price FROM products WHERE active=true AND id=ANY($1::bigint[])",[ids]);const map=new Map(products.rows.map(p=>[String(p.id),p]));let total=0,clean=[];for(const it of items){const p=map.get(String(it.id)),q=Math.max(1,Math.min(99,Number(it.quantity)||1));if(!p) return res.status(400).json({error:"A product in your cart is unavailable"});total+=Number(p.price)*q;clean.push({id:p.id,name:p.name,price:Number(p.price),quantity:q})}const r=await pool.query("INSERT INTO orders(customer_name,phone,address,payment_method,total,items) VALUES($1,$2,$3,'COD',$4,$5) RETURNING id,total,status,created_at",[String(name).slice(0,100),String(phone).replace(/\D/g,""),String(address).slice(0,1000),total,JSON.stringify(clean)]);res.status(201).json({message:"Order received",order:r.rows[0]})}catch(e){res.status(500).json({error:"Could not place order"})}});
+app.get("/api/admin/orders",auth,async(req,res)=>{const r=await pool.query("SELECT * FROM orders ORDER BY created_at DESC LIMIT 300");res.json(r.rows)});
+app.patch("/api/admin/orders/:id",auth,async(req,res)=>{const allowed=["New","Confirmed","Packed","Out for delivery","Delivered","Cancelled"];const status=req.body?.status;if(!allowed.includes(status))return res.status(400).json({error:"Invalid status"});const r=await pool.query("UPDATE orders SET status=$1 WHERE id=$2 RETURNING *",[status,req.params.id]);if(!r.rowCount)return res.status(404).json({error:"Order not found"});res.json(r.rows[0])});
+app.get("/admin", (req,res)=>res.sendFile(path.join(__dirname,"admin.html")));
+init().then(()=>app.listen(PORT,"0.0.0.0",()=>console.log("Apna Desi Mart listening on "+PORT))).catch(e=>{console.error("Database initialization failed",e);process.exit(1)});
