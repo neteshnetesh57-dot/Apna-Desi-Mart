@@ -30,7 +30,8 @@ async function init(){
  const c=await pool.query("SELECT COUNT(*)::int AS n FROM products");
  if(!c.rows[0].n) for(const p of defaults) await pool.query("INSERT INTO products(name,emoji,price,category) VALUES($1,$2,$3,$4)",p);
 }
-function validProductImage(image){if(!image)return true;const v=String(image);if(/^https:\/\//i.test(v))return v.length<=2000;const m=v.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);if(!m)return false;const bytes=Buffer.from(m[2],"base64");return bytes.length>0&&bytes.length<=2*1024*1024}\nfunction token(){return crypto.randomBytes(32).toString("hex")}
+function validProductImage(image){if(!image)return true;const v=String(image);if(/^https:\/\//i.test(v))return v.length<=2000;const m=v.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);if(!m)return false;const bytes=Buffer.from(m[2],"base64");return bytes.length>0&&bytes.length<=2*1024*1024}
+function token(){return crypto.randomBytes(32).toString("hex")}
 function sign(payload){const body=Buffer.from(JSON.stringify(payload)).toString("base64url");const sig=crypto.createHmac("sha256",SESSION_SECRET).update(body).digest("base64url");return body+"."+sig}
 function auth(req,res,next){
  const header=req.headers.authorization||"";
