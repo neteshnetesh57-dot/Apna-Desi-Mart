@@ -1,6 +1,26 @@
 services:
   - type: web
-    name: apna-desi-mart
+    name: Apna-Desi-Mart
     runtime: node
+    plan: free
+    region: singapore
     buildCommand: npm install
     startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: apna-desi-mart-db
+          property: connectionString
+      - key: ADMIN_USER
+        value: admin
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+
+databases:
+  - name: apna-desi-mart-db
+    databaseName: apna_desi_mart_db
+    plan: free
+    region: singapore
