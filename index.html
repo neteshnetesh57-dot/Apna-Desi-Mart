@@ -20,7 +20,7 @@
 let products=[],cart={},activeCategory="सभी";const $=id=>document.getElementById(id);
 try{cart=JSON.parse(localStorage.getItem("adm-cart")||"{}")||{}}catch{cart={}}
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-async function load(){try{const r=await fetch("/api/products");if(!r.ok)throw Error();products=await r.json();buildCategories();draw()}catch{$("products").innerHTML='<div class="empty-state">सामान लोड नहीं हो पाया। कृपया थोड़ी देर बाद Refresh करें।</div>'}}
+async function load(){try{const r=await fetch("/api/products");if(!r.ok)throw Error();products=await r.json();const validIds=new Set(products.map(p=>String(p.id)));cart=Object.fromEntries(Object.entries(cart).filter(([id])=>validIds.has(String(id))));persist();buildCategories();draw()}catch{$("products").innerHTML='<div class="empty-state">सामान लोड नहीं हो पाया। कृपया थोड़ी देर बाद Refresh करें।</div>'}}
 function buildCategories(){const cats=["सभी",...new Set(products.map(p=>p.category||"अन्य"))];$("categories").innerHTML=cats.map(c=>'<button class="chip '+(c===activeCategory?"active":"")+'" onclick="setCategory(\''+esc(c).replace(/'/g,"\\'")+'\')">'+esc(c)+'</button>').join("")}
 function setCategory(c){activeCategory=c;buildCategories();draw()}
 function persist(){localStorage.setItem("adm-cart",JSON.stringify(cart))}
