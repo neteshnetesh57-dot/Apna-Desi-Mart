@@ -3,6 +3,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { Pool } = require("pg");
 const app = express();
+app.set("trust proxy", 1);
 const PORT = process.env.PORT || 3000;
 const ADMIN_USER = process.env.ADMIN_USER || "admin";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
@@ -43,6 +44,7 @@ const loginAttempts=new Map();
 const LOGIN_WINDOW=15*60*1000,LOGIN_MAX=8;
 function loginLimit(req,res,next){
  const now=Date.now(),key=req.ip;
+ if(loginAttempts.size>5000)for(const [ip,entry] of loginAttempts)if(now-entry.start>LOGIN_WINDOW)loginAttempts.delete(ip);
  let entry=loginAttempts.get(key);
  if(!entry||now-entry.start>LOGIN_WINDOW){entry={start:now,count:0};loginAttempts.set(key,entry)}
  if(entry.count>=LOGIN_MAX){res.set("Retry-After",String(Math.ceil((LOGIN_WINDOW-(now-entry.start))/1000)));return res.status(429).json({error:"बहुत अधिक प्रयास हुए। 15 मिनट बाद फिर कोशिश करें।"})}
